@@ -1,9 +1,23 @@
-#!/bin/bash
+#!/usr/bin/env bash
+
+# ==========================================================
+# WARREN GIT AUTOMATION V3.0
+# Developer Edition
+# Author: Warren
+# ==========================================================
 
 set -Eeuo pipefail
 
-# WARREN GIT AUTOMATION
-# Terminal UI
+VERSION="3.0"
+APP="WARREN GIT AUTOMATION"
+
+CONFIG="$HOME/.config/warren-git"
+PROFILES="$CONFIG/profiles"
+BACKUPS="$HOME/.local/share/warren-git/backups"
+
+mkdir -p "$PROFILES" "$BACKUPS"
+
+# ---------------- COLORS ----------------
 
 RESET='\033[0m'
 BOLD='\033[1m'
@@ -18,128 +32,836 @@ YELLOW='\033[38;5;226m'
 WHITE='\033[97m'
 GRAY='\033[38;5;245m'
 
-clear
+# ---------------- UI ----------------
 
-banner() {
+pause() {
+    echo ""
+    read -r -p "  Press ENTER to continue..."
+}
+
+line() {
+    echo -e "${GRAY}  ─────────────────────────────────────────────────${RESET}"
+}
+
+success() {
+    echo -e "  ${GREEN}✔${RESET} $*"
+}
+
+warning() {
+    echo -e "  ${YELLOW}⚠${RESET} $*"
+}
+
+error() {
+    echo -e "  ${RED}✖ ERROR:${RESET} $*"
+}
+
+header() {
+    clear
     echo -e "${CYAN}${BOLD}"
-    echo "╔══════════════════════════════════════════════╗"
-    echo "║                                              ║"
-    echo "║             WARREN GIT AUTOMATION            ║"
-    echo "║                                              ║"
-    echo "║              AUTOMATED DEPLOYER              ║"
-    echo "║                                              ║"
-    echo "╚══════════════════════════════════════════════╝"
+    echo "╔════════════════════════════════════════════════════╗"
+    echo "║                                                    ║"
+    echo "║              WARREN GIT AUTOMATION                 ║"
+    echo "║                                                    ║"
+    echo "║                 DEVELOPER EDITION                  ║"
+    echo "║                                                    ║"
+    echo "║                    VERSION 3.0                     ║"
+    echo "║                                                    ║"
+    echo "╚════════════════════════════════════════════════════╝"
     echo -e "${RESET}"
 }
 
 step() {
-    echo -e "\n${BLUE}${BOLD}  [${1}]${RESET} ${WHITE}${2}${RESET}"
+    echo -e "\n${BLUE}${BOLD}  [$1]${RESET} ${WHITE}$2${RESET}"
 }
 
-success() {
-    echo -e "  ${GREEN}✔${RESET} ${WHITE}${1}${RESET}"
+require_repo() {
+    if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        error "This directory is not a Git repository."
+        return 1
+    fi
 }
 
-error() {
-    echo -e "\n  ${RED}✖ ERROR:${RESET} ${WHITE}${1}${RESET}"
+require_remote() {
+    require_repo || return 1
+
+    if ! git remote get-url origin >/dev/null 2>&1; then
+        error "No origin remote configured."
+        return 1
+    fi
 }
 
-line() {
-    echo -e "${GRAY}  ──────────────────────────────────────────────${RESET}"
+get_branch() {
+    git branch --show-current
 }
 
-trap 'error "An operation failed. Check the message above."; exit 1' ERR
+get_remote() {
+    git remote get-url origin 2>/dev/null || echo "Not configured"
+}
 
-banner
+confirm() {
+    local answer
+    read -r -p "  $1 (y/N): " answer
+    [[ "$answer" =~ ^([Yy]|[Yy][Ee][Ss])$ ]]
+}
 
-echo -e "${PURPLE}  Welcome back, Warren.${RESET}"
-echo -e "${GRAY}  Automated Git deployment utility${RESET}"
+# ---------------- SMART COMMIT ----------------
 
-line
+suggest_commit() {
+    local files
+    local added modified deleted
+
+    files="$(git diff --cached --name-status)"
+
+    added=$(printf '%s\n' "$files" | grep -c '^A' || true)
+    modified=$(printf '%s\n' "$files" | grep -c '^M' || true)
+    deleted=$(printf '%s\n' "$files" | grep -c '^D' || true)
+
+    if [[ "$deleted" -gt 0 && "$added" -eq 0 && "$modified" -eq 0 ]]; then
+        echo "Remove obsolete files"
+    elif [[ "$added" -gt 0 && "$modified" -eq 0 && "$deleted" -eq 0 ]]; then
+        echo "Add new project files"
+    elif printf '%s' "$files" | grep -qiE '(^|/)(test|tests|spec|specs)(/|$)|\.(test|spec)\.'; then
+        echo "Update project tests"
+    elif printf '%s' "$files" | grep -qiE '(^|/)(README|LICENSE|CHANGELOG|docs)'; then
+        echo "Update project documentation"
+    elif printf '%s' "$files" | grep -qiE '(^|/)(package\.json|package-lock\.json|yarn\.lock|pnpm-lock\.yaml|composer\.json|requirements\.txt)'; then
+        echo "Update project dependencies"
+    elif printf '%s' "$files" | grep -qiE '(^|/)(src|app|components|pages)/'; then
+        echo "Update application features"
+    elif [[ "$deleted" -gt 0 ]]; then
+        echo "Update project files and remove obsolete files"
+    elif [[ "$added" -gt 0 ]]; then
+        echo "Add and update project files"
+    else
+        echo "Update project"
+    fi
+}
+
+commit_flow() {
+    local default_message message
+
+    git add -A
+
+    if git diff --cached --quiet; then
+        warning "No changes to commit."
+        return 1
+    fi
+
+    default_message="$(suggest_commit)"
+
+    echo ""
+    echo -e "${PURPLE}  SMART COMMIT SUGGESTION${RESET}"
+    echo -e "  ${CYAN}$default_message${RESET}"
+    echo ""
+
+    read -r -p "  Commit message [Enter to accept]: " message
+    message="${message:-$default_message}"
+
+    git commit -m "$message"
+    success "Commit created: $message"
+}
+
+# ---------------- NEW PROJECT ----------------
+
+new_project() {
+    local url
+
+    header
+    echo -e "${CYAN}${BOLD}  NEW PROJECT SETUP${RESET}"
+    line
+
+    read -r -p "  GitHub repository URL: " url
+
+    if [[ ! "$url" =~ ^https://github\.com/[^/]+/[^/]+(\.git)?/?$ ]] &&
+       [[ ! "$url" =~ ^git@github\.com:[^/]+/[^/]+(\.git)?$ ]]; then
+        error "Invalid GitHub repository URL."
+        pause
+        return
+    fi
+
+    url="${url%/}"
+
+    step "01/05" "INITIALIZING GIT"
+    git init -q
+    git branch -M main
+    success "Main branch configured"
+
+    step "02/05" "CONFIGURING REMOTE"
+
+    if git remote get-url origin >/dev/null 2>&1; then
+        git remote set-url origin "$url"
+    else
+        git remote add origin "$url"
+    fi
+
+    success "Origin configured"
+
+    step "03/05" "STAGING FILES"
+    git add -A
+    success "Files staged"
+
+    step "04/05" "CREATING COMMIT"
+
+    if git diff --cached --quiet; then
+        warning "No changes available to commit."
+        pause
+        return
+    fi
+
+    local message
+    message="$(suggest_commit)"
+    read -r -p "  Commit message [$message]: " custom
+    git commit -m "${custom:-$message}"
+
+    step "05/05" "FORCE PUSH PROTECTION"
+
+    if confirm "Push to GitHub using force mode?"; then
+        force_push
+    else
+        warning "Push cancelled. Your local commit is preserved."
+    fi
+
+    pause
+}
+
+# ---------------- NORMAL UPDATE ----------------
+
+update_project() {
+    header
+    require_remote || { pause; return; }
+
+    echo -e "${CYAN}${BOLD}  UPDATE PROJECT${RESET}"
+    line
+
+    echo -e "  Branch: ${GREEN}$(get_branch)${RESET}"
+    echo -e "  Remote: ${WHITE}$(get_remote)${RESET}"
+
+    echo ""
+    git status --short
+
+    if ! commit_flow; then
+        pause
+        return
+    fi
+
+    echo ""
+    if confirm "Push changes to GitHub?"; then
+        push_changes
+    else
+        warning "Commit saved locally. Push cancelled."
+    fi
+
+    pause
+}
+
+# ---------------- PUSH ----------------
+
+push_changes() {
+    require_remote || return 1
+
+    local branch
+    branch="$(get_branch)"
+
+    if [[ -z "$branch" ]]; then
+        error "No active branch."
+        return 1
+    fi
+
+    step "PUSH" "UPLOADING TO GITHUB"
+    git push -u origin "$branch"
+    success "Push completed"
+}
+
+# ---------------- FORCE PUSH + BACKUP ----------------
+
+force_push() {
+    require_remote || return 1
+
+    local branch remote backup
+
+    branch="$(get_branch)"
+    remote="$(get_remote)"
+
+    if [[ -z "$branch" ]]; then
+        error "No active branch."
+        return 1
+    fi
+
+    echo ""
+    echo -e "${RED}${BOLD}  FORCE PUSH WARNING${RESET}"
+    echo -e "  ${YELLOW}This operation can overwrite remote commits.${RESET}"
+    echo ""
+    echo -e "  Branch: ${WHITE}$branch${RESET}"
+    echo -e "  Remote: ${WHITE}$remote${RESET}"
+
+    if ! confirm "Create backup and force push?"; then
+        warning "Force push cancelled."
+        return 0
+    fi
+
+    step "BACKUP" "CREATING LOCAL GIT BUNDLE"
+
+    if git rev-parse --verify HEAD >/dev/null 2>&1; then
+        backup="$BACKUPS/$(basename "$PWD")-$(date +%Y%m%d-%H%M%S).bundle"
+
+        git bundle create "$backup" --all HEAD
+        success "Backup saved: $backup"
+    else
+        warning "No commits available for backup."
+    fi
+
+    step "PUSH" "FORCE PUSHING TO GITHUB"
+
+    git push -u origin "$branch" --force
+
+    success "Force push completed"
+}
+
+# ---------------- FETCH AND PULL ----------------
+
+fetch_updates() {
+    header
+    require_remote || { pause; return; }
+
+    step "FETCH" "CHECKING REMOTE CHANGES"
+
+    git fetch --all --prune
+
+    success "Remote information refreshed"
+
+    echo ""
+    git status -sb
+
+    pause
+}
+
+pull_updates() {
+    header
+    require_remote || { pause; return; }
+
+    local branch
+    branch="$(get_branch)"
+
+    step "PULL" "FETCHING AND MERGING UPDATES"
+
+    git pull --ff-only origin "$branch"
+
+    success "Pull completed"
+
+    pause
+}
+
+# ---------------- BRANCH MANAGER ----------------
+
+branch_manager() {
+    local choice name branch
+
+    while true; do
+        header
+        echo -e "${CYAN}${BOLD}  BRANCH MANAGER${RESET}"
+        line
+
+        echo ""
+        git branch -vv
+
+        echo ""
+        echo "  1. Create branch"
+        echo "  2. Switch branch"
+        echo "  3. Delete local branch"
+        echo "  4. Publish branch to GitHub"
+        echo "  5. Return"
+        echo ""
+
+        read -r -p "  Select: " choice
+
+        case "$choice" in
+            1)
+                read -r -p "  New branch name: " name
+                [[ -n "$name" ]] || continue
+                git switch -c "$name"
+                success "Branch created and selected"
+                pause
+                ;;
+            2)
+                read -r -p "  Branch name: " branch
+                git switch "$branch"
+                success "Switched branch"
+                pause
+                ;;
+            3)
+                read -r -p "  Branch to delete: " branch
+                if [[ "$branch" == "$(get_branch)" ]]; then
+                    error "Cannot delete the currently active branch."
+                elif confirm "Delete local branch $branch?"; then
+                    git branch -d "$branch"
+                fi
+                pause
+                ;;
+            4)
+                branch="$(get_branch)"
+                git push -u origin "$branch"
+                success "Branch published"
+                pause
+                ;;
+            5) return ;;
+            *) warning "Invalid selection"; pause ;;
+        esac
+    done
+}
+
+# ---------------- DIFF VIEWER ----------------
+
+diff_viewer() {
+    header
+    require_repo || { pause; return; }
+
+    echo -e "${CYAN}${BOLD}  GIT DIFF VIEWER${RESET}"
+    line
+
+    echo ""
+    echo "  1. Unstaged changes"
+    echo "  2. Staged changes"
+    echo "  3. All tracked changes"
+    echo "  4. Changes against latest commit"
+    echo ""
+
+    read -r -p "  Select: " choice
+
+    case "$choice" in
+        1) git diff --color=always | less -R ;;
+        2) git diff --cached --color=always | less -R ;;
+        3) git diff HEAD --color=always | less -R ;;
+        4) git show --color=always --stat HEAD | less -R ;;
+        *) warning "Invalid selection"; pause ;;
+    esac
+}
+
+# ---------------- HISTORY ----------------
+
+history_viewer() {
+    header
+    require_repo || { pause; return; }
+
+    echo -e "${CYAN}${BOLD}  GIT HISTORY & LOGS${RESET}"
+    line
+
+    git log --graph --decorate --oneline --all -30
+
+    echo ""
+    read -r -p "  View full commit history? (y/N): " answer
+
+    if [[ "$answer" =~ ^[Yy]$ ]]; then
+        git log --graph --decorate --stat --all | less
+    fi
+
+    pause
+}
+
+# ---------------- STASH ----------------
+
+stash_manager() {
+    local choice
+
+    header
+    require_repo || { pause; return; }
+
+    echo -e "${CYAN}${BOLD}  STASH MANAGER${RESET}"
+    line
+
+    echo ""
+    echo "  1. Save current changes"
+    echo "  2. Restore latest stash (pop)"
+    echo "  3. Apply latest stash"
+    echo "  4. List stashes"
+    echo "  5. Delete a stash"
+    echo ""
+
+    read -r -p "  Select: " choice
+
+    case "$choice" in
+        1)
+            read -r -p "  Stash description: " name
+            git stash push -u -m "${name:-Warren backup}"
+            success "Changes stashed"
+            ;;
+        2)
+            git stash pop
+            ;;
+        3)
+            git stash apply
+            ;;
+        4)
+            git stash list
+            ;;
+        5)
+            git stash list
+            read -r -p "  Stash reference (e.g. stash@{0}): " name
+            git stash drop "$name"
+            ;;
+        *)
+            warning "Invalid selection"
+            ;;
+    esac
+
+    pause
+}
+
+# ---------------- UNDO AND RECOVERY ----------------
+
+recovery_manager() {
+    local choice commit
+
+    header
+    require_repo || { pause; return; }
+
+    echo -e "${CYAN}${BOLD}  UNDO & RECOVERY${RESET}"
+    line
+
+    echo ""
+    echo "  1. Undo latest commit (safe revert)"
+    echo "  2. Restore unstaged tracked changes"
+    echo "  3. Recover a commit using reflog"
+    echo "  4. Return"
+    echo ""
+
+    read -r -p "  Select: " choice
+
+    case "$choice" in
+        1)
+            echo ""
+            git log -1 --oneline
+
+            if confirm "Create a revert commit for HEAD?"; then
+                git revert HEAD
+                success "Latest commit reverted safely"
+            fi
+            ;;
+        2)
+            warning "This discards unstaged changes to tracked files."
+            if confirm "Restore tracked files to HEAD?"; then
+                git restore --worktree .
+                success "Tracked working files restored"
+            fi
+            ;;
+        3)
+            echo ""
+            git reflog -15
+            echo ""
+            read -r -p "  Enter commit hash to recover: " commit
+
+            if [[ "$commit" =~ ^[0-9a-fA-F]{7,40}$ ]] &&
+               git cat-file -e "$commit^{commit}" 2>/dev/null; then
+                git switch -c "recovery-$(date +%Y%m%d-%H%M%S)" "$commit"
+                success "Recovered commit on a new branch"
+            else
+                error "Invalid commit hash."
+            fi
+            ;;
+        4) return ;;
+        *) warning "Invalid selection" ;;
+    esac
+
+    pause
+}
+
+# ---------------- REPOSITORY PROFILES ----------------
+
+save_profile() {
+    local name url file
+
+    require_repo || return 1
+
+    read -r -p "  Profile name: " name
+
+    if [[ ! "$name" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+        error "Use letters, numbers, hyphens or underscores."
+        return 1
+    fi
+
+    url="$(get_remote)"
+
+    if [[ "$url" == "Not configured" ]]; then
+        error "Configure origin first."
+        return 1
+    fi
+
+    file="$PROFILES/$name"
+
+    printf '%s\n' "$url" > "$file"
+    chmod 600 "$file"
+
+    success "Profile saved: $name"
+}
+
+load_profile() {
+    local name file url
+
+    echo ""
+    echo -e "${CYAN}  AVAILABLE PROFILES${RESET}"
+
+    find "$PROFILES" -maxdepth 1 -type f -printf '  %f\n' 2>/dev/null || true
+
+    echo ""
+    read -r -p "  Profile name: " name
+
+    if [[ ! "$name" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+        error "Invalid profile name."
+        return 1
+    fi
+
+    file="$PROFILES/$name"
+
+    if [[ ! -f "$file" ]]; then
+        error "Profile not found."
+        return 1
+    fi
+
+    IFS= read -r url < "$file"
+
+    if [[ -z "$url" ]]; then
+        error "Profile has no repository URL."
+        return 1
+    fi
+
+    if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        git init -q
+    fi
+
+    if git remote get-url origin >/dev/null 2>&1; then
+        git remote set-url origin "$url"
+    else
+        git remote add origin "$url"
+    fi
+
+    success "Profile loaded: $name"
+    echo -e "  ${GRAY}$url${RESET}"
+}
+
+profile_manager() {
+    local choice
+
+    while true; do
+        header
+        echo -e "${CYAN}${BOLD}  REPOSITORY PROFILES${RESET}"
+        line
+
+        echo ""
+        echo "  1. Save current repository"
+        echo "  2. Load repository profile"
+        echo "  3. List profiles"
+        echo "  4. Delete profile"
+        echo "  5. Return"
+        echo ""
+
+        read -r -p "  Select: " choice
+
+        case "$choice" in
+            1)
+                save_profile
+                pause
+                ;;
+            2)
+                load_profile
+                pause
+                ;;
+            3)
+                find "$PROFILES" -maxdepth 1 -type f -printf '  %f\n' || true
+                pause
+                ;;
+            4)
+                read -r -p "  Profile to delete: " name
+                if [[ "$name" =~ ^[a-zA-Z0-9_-]+$ ]] &&
+                   [[ -f "$PROFILES/$name" ]] &&
+                   confirm "Delete profile $name?"; then
+                    rm -- "$PROFILES/$name"
+                    success "Profile deleted"
+                else
+                    warning "Profile not deleted."
+                fi
+                pause
+                ;;
+            5) return ;;
+            *) warning "Invalid selection"; pause ;;
+        esac
+    done
+}
+
+# ---------------- GITHUB INFORMATION ----------------
+
+github_info() {
+    header
+    require_remote || { pause; return; }
+
+    echo -e "${CYAN}${BOLD}  GITHUB REPOSITORY INFORMATION${RESET}"
+    line
+
+    echo ""
+    echo -e "  Remote: ${WHITE}$(get_remote)${RESET}"
+    echo -e "  Branch: ${GREEN}$(get_branch)${RESET}"
+    echo -e "  Commit: ${WHITE}$(git rev-parse --short HEAD)${RESET}"
+
+    if command -v gh >/dev/null 2>&1; then
+        echo ""
+        gh repo view --json nameWithOwner,description,url,visibility,stargazerCount,forkCount \
+            --template '  Name: {{.nameWithOwner}}
+  Description: {{.description}}
+  URL: {{.url}}
+  Visibility: {{.visibility}}
+  Stars: {{.stargazerCount}}
+  Forks: {{.forkCount}}
+' || warning "GitHub repository details unavailable."
+    else
+        echo ""
+        warning "GitHub CLI (gh) is not installed."
+        echo "  Install it to view additional repository information."
+        echo "  https://cli.github.com/"
+    fi
+
+    pause
+}
+
+# ---------------- GITHUB RELEASE MANAGER ----------------
+
+release_manager() {
+    local tag title notes
+
+    header
+    echo -e "${CYAN}${BOLD}  GITHUB RELEASE MANAGER${RESET}"
+    line
+
+    if ! command -v gh >/dev/null 2>&1; then
+        error "GitHub CLI is required for releases."
+        echo "  https://cli.github.com/"
+        pause
+        return
+    fi
+
+    if ! gh auth status >/dev/null 2>&1; then
+        error "Please authenticate with: gh auth login"
+        pause
+        return
+    fi
+
+    require_remote || { pause; return; }
+
+    echo ""
+    echo "  1. Create release"
+    echo "  2. List releases"
+    echo "  3. View latest release"
+    echo ""
+
+    read -r -p "  Select: " choice
+
+    case "$choice" in
+        1)
+            read -r -p "  Version tag (e.g. v3.0.0): " tag
+            read -r -p "  Release title: " title
+            read -r -p "  Release notes: " notes
+
+            if [[ -z "$tag" || -z "$title" ]]; then
+                error "Tag and title are required."
+            elif confirm "Create GitHub release $tag?"; then
+                gh release create "$tag" \
+                    --title "$title" \
+                    --notes "${notes:-Release $tag}"
+
+                success "Release created"
+            fi
+            ;;
+        2)
+            gh release list
+            ;;
+        3)
+            gh release view
+            ;;
+        *)
+            warning "Invalid selection"
+            ;;
+    esac
+
+    pause
+}
+
+# ---------------- DASHBOARD ----------------
+
+dashboard() {
+    local choice
+
+    while true; do
+        header
+
+        echo -e "${WHITE}${BOLD}  PROJECT DASHBOARD${RESET}"
+        line
+
+        if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+            echo -e "  ${GREEN}● Repository detected${RESET}"
+            echo -e "  Branch: ${CYAN}$(get_branch)${RESET}"
+            echo -e "  Remote: ${GRAY}$(get_remote)${RESET}"
+            echo -e "  Changes: ${YELLOW}$(git status --porcelain | wc -l | tr -d ' ')${RESET}"
+        else
+            echo -e "  ${YELLOW}● No repository in current directory${RESET}"
+        fi
+
+        line
+
+        echo ""
+        echo -e "  ${GREEN}01${RESET}  New Project"
+        echo -e "  ${GREEN}02${RESET}  Update Project"
+        echo -e "  ${GREEN}03${RESET}  Force Update"
+        echo -e "  ${GREEN}04${RESET}  Git Fetch"
+        echo -e "  ${GREEN}05${RESET}  Git Pull"
+        echo -e "  ${GREEN}06${RESET}  Branch Manager"
+        echo -e "  ${GREEN}07${RESET}  Git Diff Viewer"
+        echo -e "  ${GREEN}08${RESET}  Git History & Logs"
+        echo -e "  ${GREEN}09${RESET}  Stash & Restore"
+        echo -e "  ${GREEN}10${RESET}  Undo & Recovery"
+        echo -e "  ${GREEN}11${RESET}  Repository Profiles"
+        echo -e "  ${GREEN}12${RESET}  GitHub Information"
+        echo -e "  ${GREEN}13${RESET}  GitHub Releases"
+        echo -e "  ${GREEN}00${RESET}  Exit"
+        echo ""
+
+        line
+
+        read -r -p "$(echo -e "${CYAN}${BOLD}  WARREN ➜ ${RESET}")" choice
+
+        case "$choice" in
+            1|01) new_project ;;
+            2|02) update_project ;;
+            3|03)
+                header
+                require_remote && force_push
+                pause
+                ;;
+            4|04) fetch_updates ;;
+            5|05) pull_updates ;;
+            6|06) branch_manager ;;
+            7|07) diff_viewer ;;
+            8|08) history_viewer ;;
+            9|09) stash_manager ;;
+            10) recovery_manager ;;
+            11) profile_manager ;;
+            12) github_info ;;
+            13) release_manager ;;
+            0|00)
+                clear
+                echo -e "${GREEN}${BOLD}  Thanks for using Warren Git Automation!${RESET}"
+                exit 0
+                ;;
+            *)
+                warning "Invalid selection."
+                pause
+                ;;
+        esac
+    done
+}
+
+# ---------------- START ----------------
 
 if ! command -v git >/dev/null 2>&1; then
-    error "Git is not installed."
+    echo "Git is not installed."
     exit 1
 fi
 
-if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    echo -e "${YELLOW}  No Git repository detected. Initializing...${RESET}"
-fi
-
-echo ""
-echo -e "${CYAN}${BOLD}  REPOSITORY CONFIGURATION${RESET}"
-echo ""
-
-read -r -p "$(echo -e "${YELLOW}  GitHub URL ${WHITE}➜ ${RESET}")" REPO_URL
-
-if [[ -z "$REPO_URL" ]]; then
-    error "Repository URL cannot be empty."
-    exit 1
-fi
-
-if [[ ! "$REPO_URL" =~ ^https://github\.com/[^/]+/[^/]+(\.git)?/?$ ]] &&
-   [[ ! "$REPO_URL" =~ ^git@github\.com:[^/]+/[^/]+(\.git)?$ ]]; then
-    error "Enter a valid GitHub repository URL."
-    exit 1
-fi
-
-echo ""
-line
-
-step "01/06" "INITIALIZING REPOSITORY"
-git init -q
-success "Git repository initialized"
-
-step "02/06" "CONFIGURING MAIN BRANCH"
-git branch -M main
-success "Branch set to main"
-
-step "03/06" "CONFIGURING REMOTE"
-
-if git remote get-url origin >/dev/null 2>&1; then
-    git remote set-url origin "$REPO_URL"
-else
-    git remote add origin "$REPO_URL"
-fi
-
-success "Remote origin configured"
-
-step "04/06" "STAGING PROJECT FILES"
-git add .
-success "Project files staged"
-
-step "05/06" "CREATING COMMIT"
-
-if git diff --cached --quiet; then
-    echo -e "  ${YELLOW}⚠ No changes detected. Commit skipped.${RESET}"
-else
-    git commit -m "hosting website"
-    success "Commit created successfully"
-fi
-
-step "06/06" "PUSHING TO GITHUB"
-
-echo -e "  ${PURPLE}Uploading project to remote repository...${RESET}"
-
-git push -u origin main --force
-
-success "Project pushed successfully"
-
-line
-
-echo -e "\n${GREEN}${BOLD}"
-echo "  ╔══════════════════════════════════════════╗"
-echo "  ║                                          ║"
-echo "  ║           DEPLOYMENT SUCCESSFUL          ║"
-echo "  ║                                          ║"
-echo "  ╚══════════════════════════════════════════╝"
-echo -e "${RESET}"
-
-echo -e "  ${CYAN}Repository:${RESET} ${WHITE}$REPO_URL${RESET}"
-echo -e "  ${CYAN}Branch:${RESET}     ${WHITE}main${RESET}"
-echo -e "  ${CYAN}Status:${RESET}     ${GREEN}ONLINE ✔${RESET}"
-
-line
-
-echo -e "${GRAY}  Powered by Warren Git Automation${RESET}\n"
+dashboard
 
