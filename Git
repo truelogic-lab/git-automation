@@ -1,0 +1,145 @@
+#!/bin/bash
+
+set -Eeuo pipefail
+
+# WARREN GIT AUTOMATION
+# Terminal UI
+
+RESET='\033[0m'
+BOLD='\033[1m'
+DIM='\033[2m'
+
+RED='\033[38;5;196m'
+GREEN='\033[38;5;46m'
+BLUE='\033[38;5;39m'
+CYAN='\033[38;5;51m'
+PURPLE='\033[38;5;141m'
+YELLOW='\033[38;5;226m'
+WHITE='\033[97m'
+GRAY='\033[38;5;245m'
+
+clear
+
+banner() {
+    echo -e "${CYAN}${BOLD}"
+    echo "╔══════════════════════════════════════════════╗"
+    echo "║                                              ║"
+    echo "║             WARREN GIT AUTOMATION            ║"
+    echo "║                                              ║"
+    echo "║              AUTOMATED DEPLOYER              ║"
+    echo "║                                              ║"
+    echo "╚══════════════════════════════════════════════╝"
+    echo -e "${RESET}"
+}
+
+step() {
+    echo -e "\n${BLUE}${BOLD}  [${1}]${RESET} ${WHITE}${2}${RESET}"
+}
+
+success() {
+    echo -e "  ${GREEN}✔${RESET} ${WHITE}${1}${RESET}"
+}
+
+error() {
+    echo -e "\n  ${RED}✖ ERROR:${RESET} ${WHITE}${1}${RESET}"
+}
+
+line() {
+    echo -e "${GRAY}  ──────────────────────────────────────────────${RESET}"
+}
+
+trap 'error "An operation failed. Check the message above."; exit 1' ERR
+
+banner
+
+echo -e "${PURPLE}  Welcome back, Warren.${RESET}"
+echo -e "${GRAY}  Automated Git deployment utility${RESET}"
+
+line
+
+if ! command -v git >/dev/null 2>&1; then
+    error "Git is not installed."
+    exit 1
+fi
+
+if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo -e "${YELLOW}  No Git repository detected. Initializing...${RESET}"
+fi
+
+echo ""
+echo -e "${CYAN}${BOLD}  REPOSITORY CONFIGURATION${RESET}"
+echo ""
+
+read -r -p "$(echo -e "${YELLOW}  GitHub URL ${WHITE}➜ ${RESET}")" REPO_URL
+
+if [[ -z "$REPO_URL" ]]; then
+    error "Repository URL cannot be empty."
+    exit 1
+fi
+
+if [[ ! "$REPO_URL" =~ ^https://github\.com/[^/]+/[^/]+(\.git)?/?$ ]] &&
+   [[ ! "$REPO_URL" =~ ^git@github\.com:[^/]+/[^/]+(\.git)?$ ]]; then
+    error "Enter a valid GitHub repository URL."
+    exit 1
+fi
+
+echo ""
+line
+
+step "01/06" "INITIALIZING REPOSITORY"
+git init -q
+success "Git repository initialized"
+
+step "02/06" "CONFIGURING MAIN BRANCH"
+git branch -M main
+success "Branch set to main"
+
+step "03/06" "CONFIGURING REMOTE"
+
+if git remote get-url origin >/dev/null 2>&1; then
+    git remote set-url origin "$REPO_URL"
+else
+    git remote add origin "$REPO_URL"
+fi
+
+success "Remote origin configured"
+
+step "04/06" "STAGING PROJECT FILES"
+git add .
+success "Project files staged"
+
+step "05/06" "CREATING COMMIT"
+
+if git diff --cached --quiet; then
+    echo -e "  ${YELLOW}⚠ No changes detected. Commit skipped.${RESET}"
+else
+    git commit -m "hosting website"
+    success "Commit created successfully"
+fi
+
+step "06/06" "PUSHING TO GITHUB"
+
+echo -e "  ${PURPLE}Uploading project to remote repository...${RESET}"
+
+git push -u origin main --force
+
+success "Project pushed successfully"
+
+line
+
+echo -e "\n${GREEN}${BOLD}"
+echo "  ╔══════════════════════════════════════════╗"
+echo "  ║                                          ║"
+echo "  ║           DEPLOYMENT SUCCESSFUL          ║"
+echo "  ║                                          ║"
+echo "  ╚══════════════════════════════════════════╝"
+echo -e "${RESET}"
+
+echo -e "  ${CYAN}Repository:${RESET} ${WHITE}$REPO_URL${RESET}"
+echo -e "  ${CYAN}Branch:${RESET}     ${WHITE}main${RESET}"
+echo -e "  ${CYAN}Status:${RESET}     ${GREEN}ONLINE ✔${RESET}"
+
+line
+
+echo -e "${GRAY}  Powered by Warren Git Automation${RESET}\n"
+
