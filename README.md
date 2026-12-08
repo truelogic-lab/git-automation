@@ -19,9 +19,9 @@ projects to GitHub easier.
 Clone the repository:
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/warren-git-automation.git
+git clone https://github.com/truelogic-lab/git-automation
 
-cd warren-git-automation
+cd git-automation
 
 chmod +x Git
 
